@@ -53,6 +53,23 @@ import type { XPayload } from '../../shared/flags';
     return new RegExp('^' + glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$');
   }
 
+  /** Keep query bytes intact; fragments may contain client-only private state. */
+  function withoutFragment(url: string): string {
+    return url.split('#', 1)[0];
+  }
+
+  /** Excluded same-origin pages must not reappear through any referrer field. */
+  function referrerUrl(raw: string | undefined): string | undefined {
+    if (!raw) return undefined;
+    try {
+      const url = new URL(raw);
+      if (url.origin === loc.origin && excluded(url.pathname)) return undefined;
+      return withoutFragment(raw);
+    } catch {
+      return undefined;
+    }
+  }
+
   // Count synthetic-render tells (0–2) via two small 2D-canvas probes. A real
   // OS renders 😀 as a multi-colour glyph and has several distinct system-font
   // families; a bare headless/container browser renders emoji monochrome and
@@ -202,7 +219,7 @@ import type { XPayload } from '../../shared/flags';
       s: q.get('utm_source') || undefined,
       m: q.get('utm_medium') || undefined,
       c: q.get('utm_campaign') || undefined,
-      r: doc.referrer || undefined,
+      r: referrerUrl(doc.referrer),
     };
     setCookie(COOKIE.FIRST_TOUCH, JSON.stringify(snap), VISITOR_TTL_S);
     return snap;
@@ -729,8 +746,8 @@ import type { XPayload } from '../../shared/flags';
     return {
       s: siteId!,
       e: name,
-      u: currentUrl,
-      r: pageReferrer || undefined,
+      u: withoutFragment(currentUrl),
+      r: referrerUrl(pageReferrer),
       vid,
       uid: currentUser || undefined,
       // reuse the session established at pageview time — deriving it here would
@@ -743,7 +760,7 @@ import type { XPayload } from '../../shared/flags';
       hi: interacted ? 1 : 0,
       hp: pointed ? 1 : 0,
       x,
-      ft,
+      ft: ft && { ...ft, r: referrerUrl(ft.r) },
       ts: Date.now(),
     };
   }
@@ -818,7 +835,7 @@ import type { XPayload } from '../../shared/flags';
       const u = new URL(href, loc.href);
       if ((u.protocol === 'http:' || u.protocol === 'https:') && u.hostname !== loc.hostname) {
         const ev = baseEvent('outbound_click');
-        ev.p = { href: u.href };
+        ev.p = { href: withoutFragment(u.href) };
         queue.push(ev);
         flush(true); // the page may unload immediately
       }
@@ -830,7 +847,7 @@ import type { XPayload } from '../../shared/flags';
     const onRoute = (): void => {
       if (loc.href === currentUrl) return;
       pageLeave(false); // closes out the old route (baseEvent uses currentUrl)
-      pageReferrer = currentUrl;
+      pageReferrer = tracking ? currentUrl : '';
       pageview(); // snapshots the new URL into currentUrl
     };
     const wrap = (fn: typeof history.pushState): typeof history.pushState =>
@@ -1010,6 +1027,8 @@ import type { XPayload } from '../../shared/flags';
     enqueue(ev);
   }
   function apiCall(cmd?: string, a?: unknown, b?: unknown): void {
+    // Check the path directly: preloaded calls can run before the first pageview.
+    if (excluded(loc.pathname)) return;
     if (cmd === 'event') track(a as string, b as Record<string, unknown>);
     else if (cmd === 'identify') identify(a, b as Record<string, unknown>);
   }
